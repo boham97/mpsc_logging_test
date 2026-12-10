@@ -1,17 +1,18 @@
 /*
- * C++ 로깅 라이브러리들이 공개하는 벤치마크를 logx 로 같은 조건에서 돌린다.
- * 원본과 같은 머신에서 나란히 돌리려면 tools/ref_bench.sh 를 쓴다 (Quill, spdlog 원본 빌드).
+ * 다른 로깅 라이브러리와 같은 조건으로 logx 를 잰다.
+ * 같은 머신에서 나란히 돌리려면 tools/cmp_all.sh 를 쓴다 (tools/ref_build.sh 가 다른 라이브러리를 빌드).
+ * 공유 MPSC 큐를 쓰는 라이브러리만 비교한다. Quill 은 스레드별 SPSC 큐라 비교하지 않는다.
  *
- * 1) latency    — Quill benchmarks/hot_path_latency (logger_benchmarks 저장소와 같은 하네스)
+ * 1) latency    — 호출 스레드 지연 (tools/ref/hot_path_bench.h 가 같은 방법을 C++ 로 옮긴 것)
  *    - 스레드 1개, 4개. 반복마다 모든 스레드를 합쳐 20줄 (4스레드면 스레드당 5줄).
  *    - 스레드당 10,000번 반복. 반복 사이에 2000~2200µs 무작위로 바쁜 대기 (sleep 아님).
  *    - 한 반복의 줄들을 lfence+rdtsc 로 감싸 재고 줄 수로 나눈 값이 표본 하나.
  *    - 백분위 50/75/90/95/99/99.9/최악 (nearest rank).
  *    - 메인 스레드 CPU 0, 작업 스레드 i(1부터) → CPU i % ncpu, 로깅 스레드 CPU 5 + 잠들지 않음.
  *    - 각 스레드는 시작 때 "preallocate" 한 줄을 찍고 flush, 끝날 때 flush.
- *    - 메시지: numbers = "Logging iteration: {}, message: {}, double: {}" (Quill 소스)
- *              string  = "Logging int: {}, int: {}, string: {}" + 35자 넘는 문자열 (Quill README)
- * 2) throughput — Quill benchmarks/backend_throughput
+ *    - 메시지: numbers = "Logging iteration: {}, message: {}, double: {}"
+ *              string  = "Logging int: {}, int: {}, string: {}" + 35자 넘는 문자열
+ * 2) throughput — 로깅 스레드 처리량
  *    - 한 스레드(CPU 1)가 "Iteration: {} int: {} double: {}" 를 400만 줄 넣고,
  *      로깅 스레드(CPU 5, 잠들지 않음)가 파일에 다 쓸 때까지(flush) 걸린 시간.
  * 3) spdlog     — spdlog bench/bench.cpp 의 basic file sink 부분
@@ -44,7 +45,7 @@
 #include <unistd.h>
 #include <x86intrin.h>
 
-/* Quill 과 같은 CPU 배치 */
+/* CPU 배치 (tools/ref 의 C++ 하네스와 같음) */
 #define MAIN_CPU 0
 #define BACKEND_CPU 5
 #define THROUGHPUT_CPU 1
@@ -88,12 +89,12 @@ static int open_logger(logger *lg, logger_kind kind, const char *path, log_level
 {
     memset(lg, 0, sizeof *lg);
     lg->kind = kind;
-    unlink(path); /* Quill/spdlog 처럼 매번 새 파일 */
+    unlink(path); /* 매번 새 파일 */
     switch (kind) {
     case LG_LFLOG:
     case LG_LFLOG_TEXT: {
-        /* Quill: backend sleep_duration = 0, cpu_affinity = {5} */
-        /* 큐 슬롯 수: 기본 16384(약 16MB). CMP_LF_CAP 로 바꿀 수 있다 (Quill 은 128MB 까지 커진다) */
+        /* 로깅 스레드: 잠들지 않음, CPU 5 */
+        /* 큐 슬롯 수: 기본 16384(약 16MB). CMP_LF_CAP 로 바꿀 수 있다 */
         const char *cap_env = getenv("CMP_LF_CAP");
         size_t cap = cap_env ? strtoul(cap_env, NULL, 10) : 16384;
         lf_logger_opts o = {.min_level = min_level, .capacity = cap, .drop_on_full = 0,
@@ -170,7 +171,7 @@ static int64_t mono_ns(void)
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-/* Quill serialized_benchmark_clock: rdtsc 앞뒤로 lfence */
+/* rdtsc 앞뒤로 lfence (측정 구간 밖 명령이 섞이지 않게) */
 static inline uint64_t ser_rdtsc(void)
 {
     _mm_lfence();
@@ -190,7 +191,7 @@ static double calibrate_ns_per_tick(void)
     return (double)(n1 - n0) / (double)(t1 - t0);
 }
 
-/* splitmix64: 스레드마다 고정 시드 → 반복 실행해도 같은 대기 순서 (Quill 은 mt19937) */
+/* splitmix64: 스레드마다 고정 시드 → 반복 실행해도 같은 대기 순서 */
 static uint64_t next_rand(uint64_t *s)
 {
     uint64_t z = (*s += 0x9e3779b97f4a7c15ULL);
@@ -213,7 +214,7 @@ static int cmp_u64(const void *a, const void *b)
     return x < y ? -1 : x > y;
 }
 
-/* ---- 1) Quill hot path latency ---- */
+/* ---- 1) hot path latency ---- */
 
 typedef enum { SC_NUMBERS, SC_STRING } scenario;
 
@@ -273,7 +274,7 @@ static int run_latency(logger_kind kind, scenario sc, size_t iterations)
         perror("open logger");
         return 1;
     }
-    struct timespec ts = {1, 0}; /* Quill: 백엔드 시작 후 1초 대기 */
+    struct timespec ts = {1, 0}; /* 로깅 스레드 시작 후 1초 대기 */
     nanosleep(&ts, NULL);
 
     double ns_per_tick = calibrate_ns_per_tick();
@@ -316,7 +317,7 @@ static int run_latency(logger_kind kind, scenario sc, size_t iterations)
     return 0;
 }
 
-/* ---- 2) Quill backend throughput ---- */
+/* ---- 2) backend throughput ---- */
 
 static int run_throughput(logger_kind kind, size_t total)
 {

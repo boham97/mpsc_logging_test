@@ -1,6 +1,7 @@
 #!/bin/bash
-# 두 cmp_bench 빌드(변경 전 A, 변경 후 B)를 같은 라운드 안에서 Quill 원본과 번갈아 잰다.
+# 두 cmp_bench 빌드(변경 전 A, 변경 후 B)를 같은 라운드 안에서 번갈아 잰다.
 # 세션 사이 편차가 크므로(TODO 1번) 전후 비교는 반드시 같은 세션 안에서 번갈아 돌린다.
+# 같은 라운드의 외부 기준선은 아직 없다(Quill 은 스레드별 SPSC 라 뺐다). MPSC 라이브러리를 받은 뒤 정한다.
 # 사용법: tools/save_result.sh <이름> tools/cmp_ab.sh <A의 cmp_bench> <B의 cmp_bench> [rounds=5] [iterations=10000]
 #   A 빌드 예: git worktree add /tmp/old <커밋> && make -C /tmp/old cmp_bench
 set -e
@@ -9,7 +10,6 @@ A=$(realpath "$1")
 B=$(realpath "$2")
 ROUNDS=${3:-5}
 IT=${4:-10000}
-[ -x build/ref/quill_hot ] || tools/ref_build.sh
 ROOT=$PWD
 RUN=build/cmp_ab_run
 rm -rf $RUN && mkdir -p $RUN && cd $RUN
@@ -32,12 +32,10 @@ thr() {
 for r in $(seq 1 "$ROUNDS"); do
     echo "---- round $r ----" >&2
     for sc in numbers string; do
-        lat "quill_$sc" $ROOT/build/ref/quill_hot $sc $IT
         lat "A_lflog_$sc" $A latency lflog $sc $IT
         lat "B_lflog_$sc" $B latency lflog $sc $IT
         rm -f *.log
     done
-    thr quill $ROOT/build/ref/quill_throughput
     for v in A B; do
         bin=$A; [ $v = B ] && bin=$B
         thr "${v}_lflog" $bin throughput lflog

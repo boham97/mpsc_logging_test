@@ -42,8 +42,7 @@ tools/save_result.sh <이름>_ab tools/cmp_ab.sh <scratchpad>/old/cmp_bench ./cm
 git worktree remove <scratchpad>/old
 ```
 
-- 처음이면 `cmp_ab.sh`가 `tools/ref_build.sh`로 Quill·spdlog 원본을 받는다(네트워크 필요, `build/ref/`).
-- 다른 날·다른 세션의 숫자와 비교해서 결론 내지 않는다. 같은 라운드의 Quill 이 기준선이다.
+- 다른 날·다른 세션의 숫자와 비교해서 결론 내지 않는다. 같은 라운드의 외부 기준선은 아직 없다(TODO 7). A·B 를 번갈아 돌린 것으로 판단한다.
 - hot path p50 이 약 30ns / 약 100ns 사이에서 튀는 것은 머신 상태다(TODO 1). 라운드별로 표를 만들어 A·B 가 같이 움직였는지 본다.
 - 포맷팅 비용이 바뀌었으면 `fmt_bench`도 다시 재서 저장한다.
 
@@ -70,4 +69,4 @@ git worktree remove <scratchpad>/old
 
 ## 보고
 
-사용자에게는 짧게: 원인(숫자), 바꾼 것, A/B 결과(같은 세션, Quill 대비), 남은 상한과 다음 과제 후보. 결과 파일 경로를 같이 준다.
+사용자에게는 짧게: 원인(숫자), 바꾼 것, A/B 결과(같은 세션), 남은 상한과 다음 과제 후보. 결과 파일 경로를 같이 준다.

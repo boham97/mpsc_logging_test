@@ -1,9 +1,9 @@
 #!/bin/bash
-# TODO 4번: 비교 조건 맞추기. -O2 / -O3 빌드와 큐 크기를 바꿔 가며 Quill 원본과 같은 라운드 안에서 번갈아 잰다.
-# 측정 편차가 크므로(TODO 1번) 라운드를 여러 번 돌리고, 매 라운드에 Quill 을 같이 돌려 머신 상태의 흔들림을 본다.
+# TODO 4번: 비교 조건 맞추기. -O2 / -O3 빌드와 큐 크기를 바꿔 가며 같은 라운드 안에서 번갈아 잰다.
+# 측정 편차가 크므로(TODO 1번) 라운드를 여러 번 돌린다.
 # 사용법: tools/save_result.sh cmp_opt tools/cmp_opt.sh [rounds=5] [iterations=10000]
 #   build/o2/cmp_bench, build/o3/cmp_bench 를 직접 빌드한다 (Makefile 의 -O2 결과물은 건드리지 않음).
-#   큐 크기: 16384 슬롯(기본, 약 16MB), 131072(약 128MB, Quill 이 이 측정에서 커진 최종 크기),
+#   큐 크기: 16384 슬롯(기본, 약 16MB), 131072(약 128MB),
 #            4194304(약 4GB, 400만 줄이 다 들어가서 큐가 차지 않음)
 set -e
 cd "$(dirname "$0")/.."
@@ -14,7 +14,6 @@ for o in 2 3; do
     mkdir -p build/o$o
     gcc -O$o -g -Wall -Wextra -std=c11 -pthread -o build/o$o/cmp_bench $SRC -pthread -lm
 done
-[ -x build/ref/quill_hot ] || tools/ref_build.sh
 ROOT=$PWD
 RUN=build/cmp_opt_run
 rm -rf $RUN && mkdir -p $RUN && cd $RUN
@@ -38,12 +37,10 @@ thr() {
 for r in $(seq 1 "$ROUNDS"); do
     echo "---- round $r ----" >&2
     for sc in numbers string; do
-        lat "quill_$sc" $ROOT/build/ref/quill_hot $sc $IT
         lat "O2_lflog_$sc" $ROOT/build/o2/cmp_bench latency lflog $sc $IT
         lat "O3_lflog_$sc" $ROOT/build/o3/cmp_bench latency lflog $sc $IT
         rm -f *.log
     done
-    thr quill $ROOT/build/ref/quill_throughput
     for o in 2 3; do
         for cap in 16384 131072 4194304; do
             CMP_LF_CAP=$cap thr "O${o}_lflog_cap$cap" $ROOT/build/o$o/cmp_bench throughput lflog

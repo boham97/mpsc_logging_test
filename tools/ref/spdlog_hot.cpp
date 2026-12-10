@@ -1,4 +1,4 @@
-// Quill 의 hot_path_bench.h 하네스로 spdlog 비동기 로거를 잰다 (logger_benchmarks 의 spdlog 항목과 같은 역할).
+// tools/ref/hot_path_bench.h(cmp_bench latency 와 같은 하네스)로 spdlog 비동기 로거를 잰다.
 // 큐가 넘치면 기다린다(block). 로깅 스레드는 CPU 5 에 고정 (spdlog 는 바쁜 대기 옵션이 없어 조건 변수로 잠든다).
 #include "hot_path_bench.h"
 
@@ -33,7 +33,7 @@ int main(int argc, char** argv)
     SPDLOG_LOGGER_INFO(logger, "preallocate");
     logger->flush();
   };
-  // spdlog 의 비동기 flush 는 요청만 넣고 바로 돌아오므로, Quill 의 blocking flush 처럼 큐가 빌 때까지 기다린다
+  // spdlog 의 비동기 flush 는 요청만 넣고 바로 돌아오므로, cmp_bench 의 flush 처럼 큐가 빌 때까지 기다린다
   auto on_exit = [&logger]()
   {
     logger->flush();

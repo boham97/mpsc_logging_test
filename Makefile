@@ -17,7 +17,7 @@ example: examples/example.c liblogx.a
 bench: examples/bench.c liblogx.a
 	$(CC) $(CFLAGS) -o $@ $< liblogx.a $(LDFLAGS)
 
-# C++ 로깅 라이브러리(Quill, spdlog)의 공개 벤치마크와 같은 조건 (tools/cmp_all.sh 로 원본과 나란히)
+# 다른 로깅 라이브러리와 같은 조건으로 잰다 (tools/cmp_all.sh 로 나란히). 공유 MPSC 큐 라이브러리만 비교한다
 cmp_bench: examples/cmp_bench.c liblogx.a
 	$(CC) $(CFLAGS) -o $@ $< liblogx.a $(LDFLAGS) -lm
 

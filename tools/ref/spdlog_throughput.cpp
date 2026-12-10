@@ -1,4 +1,4 @@
-// Quill 의 benchmarks/backend_throughput 과 같은 조건으로 spdlog 비동기 로거를 잰다.
+// cmp_bench throughput 과 같은 조건으로 spdlog 비동기 로거를 잰다.
 // 호출 스레드 CPU 1, 로깅 스레드 CPU 5, 400만 줄을 넣고 flush 가 끝날 때까지.
 #include "spdlog/async.h"
 #include "spdlog/sinks/basic_file_sink.h"

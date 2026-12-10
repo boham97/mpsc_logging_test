@@ -21,8 +21,8 @@ taskset -c 0-9 ./bench 8 50000 1000 11  # 락프리 로깅 스레드를 CPU 11 �
 ./fmt_test              # 지연 포맷팅 결과가 snprintf 와 같은지 검사
 ./fmt_bench             # 로깅 스레드의 포맷팅 비용: snprintf vs 직접 변환
 make test               # fmt_test + bench 4 50000 (결과는 results/*.md 로 저장)
-./cmp_bench latency lflog numbers   # Quill/spdlog 공개 벤치마크와 같은 조건 (아래 "C++ 로깅 라이브러리와 같은 벤치마크")
-tools/save_result.sh cmp_bench tools/cmp_all.sh   # Quill·spdlog 원본을 받아 빌드하고 나란히 측정 (REF=0: logx 만)
+./cmp_bench latency lflog numbers   # 다른 로깅 라이브러리와 같은 조건 (아래 "다른 로깅 라이브러리와 같은 벤치마크")
+tools/save_result.sh cmp_bench tools/cmp_all.sh   # 비교 라이브러리를 받아 빌드하고 나란히 측정 (REF=0: logx 만)
 make results            # 대표 측정 세트(bench 포화·버스트, fmt_bench)를 results/*.md 로 저장
 make tsan               # ThreadSanitizer 빌드 후 ./bench 4 20000 (libtsan 필요, 결과 저장)
 make CFLAGS='-O2 -g -std=c11 -DLF_NO_TSC'  # TSC 대신 clock_gettime 으로 시각 저장
@@ -46,16 +46,16 @@ examples/
   bench.c               처리량/호출 지연(평균·백분위) 측정, 결과 파일 정합성 검증
   fmt_test.c            지연 포맷팅 vs snprintf 비교 테스트
   fmt_bench.c           로깅 스레드 포맷팅 비용 측정 (snprintf vs 직접 변환)
-  cmp_bench.c           Quill hot path 지연·처리량, spdlog bench.cpp 와 같은 조건으로 logx 측정
+  cmp_bench.c           호출 지연·처리량, spdlog bench.cpp 와 같은 조건으로 logx 측정
   lf_drv.c              락프리 로거만 돌리는 프로파일용 드라이버 (LFLOG / LFLOG_TEXT, perf, bpftrace)
 tools/
   lf_offcpu.bt          bpftrace: 스레드별 시스템 콜·off-CPU 시간
   run_bt.sh             lf_drv 두 조건으로 lf_offcpu.bt 실행 (sudo, 결과는 results/)
   run_bt_cmp.sh         cmp_bench 지연 측정을 여러 번 lf_offcpu.bt 로 추적 (sudo)
   lf_cas.bt, run_bt_cas.sh  LFLOG_TEXT 슬롯 번호 CAS 시도를 uprobe 로 셈, 접두어 변경 전후 비교 (sudo)
-  ref/, ref_build.sh    Quill v13.1.0, spdlog v1.17.0 원본 벤치마크를 build/ref/ 에 받아 빌드 (헤더 전용, g++)
+  ref/, ref_build.sh    비교 라이브러리(spdlog v1.17.0)를 build/ref/ 에 받아 빌드. ref/hot_path_bench.h 는 cmp_bench latency 의 C++ 판
   cmp_all.sh            원본과 cmp_bench 를 차례로 실행
-  cmp_opt.sh            logx -O2/-O3, 큐 크기(CMP_LF_CAP)를 바꿔 Quill 과 번갈아 여러 라운드 측정
+  cmp_opt.sh            logx -O2/-O3, 큐 크기(CMP_LF_CAP)를 바꿔 번갈아 여러 라운드 측정
   save_result.sh        명령을 실행하고 결과를 results/<날짜>_<이름>.md 로 저장
 results/                테스트·측정 결과 원본 (README.md 에 목록과 규칙)
 Makefile
@@ -328,36 +328,37 @@ Log4j2 Async Logger처럼 문자열 포맷팅을 로깅 스레드로 넘긴다. 
   - **로그가 뜸할 때**: 로깅 스레드 방식은 일정 시간 안에 디스크에 써진다. sync buffered에는 그런 보장이 없다.
 - sync direct는 느리지만 버퍼가 없어 크래시에 가장 안전하다.
 
-### C++ 로깅 라이브러리와 같은 벤치마크 (`./cmp_bench`)
+### 다른 로깅 라이브러리와 같은 벤치마크 (`./cmp_bench`)
 
-C++ 로거 비교에서 사실상 기준으로 쓰이는 Quill 벤치마크([logger_benchmarks](https://github.com/odygrd/logger_benchmarks))와 spdlog `bench/bench.cpp`의 조건을 C로 그대로 옮겼다. 아래 값은 Quill v13.1.0·spdlog v1.17.0 원본(g++ `-O3`)을 같은 머신에서 나란히 돌린 것이다 (원본: [results](results/2026-11-03_093657_cmp_bench_ref.md)).
+Quill 은 스레드별 SPSC 큐라 비교하지 않는다(2026-12-10). 공유 MPSC 큐를 쓰는 라이브러리만 비교한다. 다른 MPSC 라이브러리 비교는 TODO 7 이다(아직 안 잼).
 
-- **hot path 지연** (Quill `hot_path_latency`): 1·4 스레드, 반복마다 합쳐서 20줄, 스레드당 1만 번, 반복 사이 2.0~2.2ms 바쁜 대기. lfence+rdtsc로 20줄을 재고 줄 수로 나눈 값의 백분위. 메인 CPU 0, 작업 스레드 CPU 1~4, 로깅 스레드 CPU 5 + 잠들지 않음.
-- **처리량** (Quill `backend_throughput`): 한 스레드가 `"Iteration: %zu int: %zu double: %g"` 400만 줄, 파일에 다 쓸 때까지.
+아래 값은 spdlog v1.17.0(g++ `-O3`)을 같은 머신에서 나란히 돌린 것이다 (원본: [results](results/2026-11-03_093657_cmp_bench_ref.md)).
+
+- **hot path 지연**: 1·4 스레드, 반복마다 합쳐서 20줄, 스레드당 1만 번, 반복 사이 2.0~2.2ms 바쁜 대기. lfence+rdtsc로 20줄을 재고 줄 수로 나눈 값의 백분위. 메인 CPU 0, 작업 스레드 CPU 1~4, 로깅 스레드 CPU 5 + 잠들지 않음.
+- **처리량**: 한 스레드가 `"Iteration: %zu int: %zu double: %g"` 400만 줄, 파일에 다 쓸 때까지.
 - **spdlog bench.cpp**: `"Hello logger: msg number %d"` 25만 줄, 단일·1·4 스레드, level-off.
 
 **hot path 지연, p50 / p99.9 (ns)** — 이 머신(Ryzen 5 7430U 노트북, 튜닝 안 함)
 
 | 로거 | 숫자 1T | 숫자 4T | 긴 문자열 1T | 긴 문자열 4T |
 |---|---|---|---|---|
-| *Quill* | *10 / 38* | *20 / 82* | *12 / 65* | *26 / 126* |
 | **`LFLOG`** | **28 / 386** | **68 / 504** | **32 / 451** | **74 / 378** |
 | `LFLOG_TEXT` | 267 / 574 | 480 / 1104 | 126 / 457 | 252 / 775 |
 | async | 367 / 861 | 442 / 1212 | 118 / 497 | 204 / 655 |
 | sync buffered | 252 / 2061 | 424 / 6909 | 116 / 1803 | 212 / 6398 |
 | *spdlog async* | *287 / 749* | *490 / 1597* | *216 / 669* | *464 / 1372* |
 
-**처리량 (400만 줄)**: Quill 4.67, `LFLOG` 2.98, `LFLOG_TEXT` 3.57, async 3.67, sync buffered 3.50, spdlog async 2.78 M줄/s.
+**처리량 (400만 줄)**: `LFLOG` 2.98, `LFLOG_TEXT` 3.57, async 3.67, sync buffered 3.50, spdlog async 2.78 M줄/s.
 
 **spdlog bench.cpp (25만 줄, 4스레드)**: spdlog 동기 파일 로거 3.5 M/s, sync buffered 6.7, `LFLOG` 10.8, `LFLOG_TEXT` 18.0 M/s.
 
-- `LFLOG`는 Quill보다 p50이 약 3배, p99.9가 3~10배 느리고, spdlog보다는 p50이 6~10배 빠르다.
-- Quill은 p50~p99가 거의 평평(10→14ns)한데 `LFLOG`는 p75부터 계속 오른다(28→69→103→141ns, 숫자 1T). 1스레드라 CAS 경쟁은 없으니, 바쁜 대기 중인 로깅 스레드가 방금 쓴 슬롯을 읽어 가며 생기는 캐시 라인 왕복이 후보다(아직 안 잼).
-- 처리량은 Quill의 0.64배. 상한은 로깅 스레드의 `%g` 포맷팅이다. Quill은 큐를 128MB까지 늘려 호출자를 막지 않고, logx 큐는 고정 크기다.
-- **`%g` 직접 변환 후 (11-18)**: `LFLOG` 처리량 2.98 → **5.27 M줄/s**로 Quill(4.63)보다 1.14배 빠르다. 같은 세션에서 변경 전 빌드와 번갈아 5라운드 잰 값이다([results](results/2026-11-18_170119_cmp_g_ab.md), `tools/cmp_ab.sh`). 꾸밈 없는 `%g`를 `snprintf` 대신 `log_format_g`(128비트 정수 연산, 3,452만 개 입력에서 `snprintf`와 같음)로 바꿨고, `%g` 하나가 약 165 → 15ns 가 됐다([fmt_bench](results/2026-11-18_172352_fmt_bench_g_direct.md)). 위 처리량 줄은 변경 전 값이다.
+- `LFLOG`는 spdlog async 보다 p50이 6~10배 빠르다.
+- `LFLOG`는 p75부터 계속 오른다(28→69→103→141ns, 숫자 1T). 1스레드라 CAS 경쟁은 없으니, 바쁜 대기 중인 로깅 스레드가 방금 쓴 슬롯을 읽어 가며 생기는 캐시 라인 왕복이 후보다(아직 안 잼).
+- 처리량 상한은 로깅 스레드의 `%g` 포맷팅이다. logx 큐는 고정 크기다.
+- **`%g` 직접 변환 후 (11-18)**: `LFLOG` 처리량 2.98 → **5.27 M줄/s**가 됐다. 같은 세션에서 변경 전 빌드와 번갈아 5라운드 잰 값이다([results](results/2026-11-18_170119_cmp_g_ab.md), `tools/cmp_ab.sh`). 꾸밈 없는 `%g`를 `snprintf` 대신 `log_format_g`(128비트 정수 연산, 3,452만 개 입력에서 `snprintf`와 같음)로 바꿨고, `%g` 하나가 약 165 → 15ns 가 됐다([fmt_bench](results/2026-11-18_172352_fmt_bench_g_direct.md)). 위 처리량 줄은 변경 전 값이다.
 - 이 노트북은 실행 간 편차가 크다. logx만 잰 앞 측정([results](results/2026-11-03_091720_cmp_bench.md))에서는 `LFLOG` 숫자 1T p50이 99ns였다.
-- **빌드·큐 조건**: Quill·spdlog 는 g++ `-O3`, logx 는 gcc `-O2`(`Makefile` 기본). 큐는 Quill 이 128KB → 128MB 로 커지고, logx 는 16384 슬롯(약 16MB) 고정이다. logx 를 `-O3`로 빌드하거나 큐를 128MB·4GB로 키워 다시 재 보면, `-O3`는 차이가 거의 없고(처리량 2.98 vs 2.97 M줄/s), 큐를 키우면 오히려 처리량이 2.6·2.3 M줄/s로 떨어진다([results](results/2026-11-18_101741_cmp_opt.md), `tools/cmp_opt.sh`). 그래서 위 표는 기본 조건 그대로 둔다.
-- 같은 측정(11-18)에서 `LFLOG` 숫자 1T p50 은 85~89ns 였다(Quill 은 10ns 로 같음). logx 만 실행마다 약 28ns 와 약 90ns 두 상태를 오가는 것으로 보이며, 원인은 아직 모른다. `%g` A/B 측정에서는 한 세션 안에서 라운드 3 부터 느린 상태 → 빠른 상태로 바뀌었고, 변경 전·후 빌드가 똑같이 따라 바뀌었다(코드가 아니라 머신 상태).
+- **빌드·큐 조건**: spdlog 는 g++ `-O3`, logx 는 gcc `-O2`(`Makefile` 기본). logx 큐는 16384 슬롯(약 16MB) 고정이다. logx 를 `-O3`로 빌드하거나 큐를 128MB·4GB로 키워 다시 재 보면, `-O3`는 차이가 거의 없고(처리량 2.98 vs 2.97 M줄/s), 큐를 키우면 오히려 처리량이 2.6·2.3 M줄/s로 떨어진다([results](results/2026-11-18_101741_cmp_opt.md), `tools/cmp_opt.sh`). 그래서 위 표는 기본 조건 그대로 둔다.
+- 같은 측정(11-18)에서 `LFLOG` 숫자 1T p50 은 85~89ns 였다. logx 는 실행마다 약 28ns 와 약 90ns 두 상태를 오가는 것으로 보이며, 원인은 아직 모른다. `%g` A/B 측정에서는 한 세션 안에서 라운드 3 부터 느린 상태 → 빠른 상태로 바뀌었고, 변경 전·후 빌드가 똑같이 따라 바뀌었다(코드가 아니라 머신 상태).
 - 다시 재려면 `tools/save_result.sh cmp_bench_ref tools/cmp_all.sh` (한 줄로 입력).
 
 ### 로깅 스레드의 포맷팅 비용 (`./fmt_bench`)
