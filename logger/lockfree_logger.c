@@ -180,33 +180,40 @@ static void clock_to_timespec(lf_clock *ck, uint64_t stamp, struct timespec *ts)
 enum { CELL_TEXT = 0, CELL_RECORD = 1 };
 
 typedef struct {
-    _Alignas(CACHE_LINE) _Atomic size_t seq;  /* == pos: 비어서 생산자 대기, == pos+1: 채워져서 소비자 대기 */
+    _Alignas(CACHE_LINE) _Atomic size_t seq;  /* == pos: 비어서 생산자 대기, == pos+1: 채워져서 소비자 대기, seq는 계속 증가*/
     uint32_t len;
     uint32_t kind;  /* CELL_TEXT: 완성된 한 줄, CELL_RECORD: 지연 포맷팅 레코드 */
     char data[LOG_LINE_MAX];
 } lf_cell;
 
+/*
+ * 자주 바뀌는 변수가 다른 묶음의 캐시라인을 무효화하지 않게 하기 위해서 변수 분리
+ *
+ * 큐(MPSC 링) 자체는 enqueue_pos, dequeue_pos, sleeping, mask, cells 다섯 개다.
+ * 나머지는 종료·flush·레벨 필터·가득 참 처리·출력을 위한 로거 기능이다.
+ */
 struct lf_logger {
-    /* 생산자들이 경쟁하는 변수 → 자기만의 캐시라인 (false sharing 방지) */
-    _Alignas(CACHE_LINE) _Atomic size_t enqueue_pos;
+    /* [묶음 1] 생산자들이 경쟁하는 변수 → 자기만의 캐시라인 (false sharing 방지) */
+    _Alignas(CACHE_LINE) _Atomic size_t enqueue_pos;     /* 다음에 쓸 슬롯 번호. 생산자가 CAS 로 +1 해서 차지 */
 
-    /* 소비자만 쓰는 변수 */
-    _Alignas(CACHE_LINE) size_t dequeue_pos;
-    lf_clock clock;              /* 레코드의 시각 변환용 */
-    _Atomic size_t written_pos;  /* 디스크까지 쓴 위치 (flush 대기용) */
+    /* [묶음 2] 소비자만 쓰는 변수 */
+    _Alignas(CACHE_LINE) size_t dequeue_pos;             /* 다음에 읽을 슬롯 번호. 쓰는 스레드가 하나라 atomic 아님 */
+    lf_clock clock;                                      /* 레코드의 시각 변환용 (TSC → 실제 시각) */
+    _Atomic size_t written_pos;                          /* 디스크까지 쓴 위치 (flush 대기용). 소비자가 쓰고 lflog_flush 가 읽음 */
 
-    /* 생산자가 읽고 소비자가 쓰는 변수 */
-    _Alignas(CACHE_LINE) _Atomic int sleeping;  /* futex 워드 */
-    _Atomic int stop;
-    int busy_poll;               /* 1: 소비자가 잠들지 않음 (sleeping 은 항상 0) */
+    /* [묶음 3] 생산자가 읽고 소비자가 쓰는 변수: 잠들기·종료 신호 */
+    _Alignas(CACHE_LINE) _Atomic int sleeping;           /* futex 워드. 1: 소비자가 잠듦 → 생산자가 깨워야 함 */
+    _Atomic int stop;                                    /* 1: lflog_close 가 종료 요청. 소비자는 남은 걸 쓰고 끝냄 */
+    int busy_poll;                                       /* 1: 소비자가 잠들지 않음 (sleeping 은 항상 0) */
 
-    _Alignas(CACHE_LINE) _Atomic unsigned long dropped;
-    _Atomic int min_level;
-    int drop_on_full;
-    int fd;
-    size_t mask;
-    lf_cell *cells;
-    pthread_t thread;
+    /* [묶음 4] 열 때 정해지는 설정값과 드물게 바뀌는 변수 */
+    _Alignas(CACHE_LINE) _Atomic unsigned long dropped;  /* 큐가 가득 차서 버린 줄 수 */
+    _Atomic int min_level;                               /* 이 레벨 미만은 큐에 넣지 않음 (lflog_enabled) */
+    int drop_on_full;                                    /* 1: 가득 차면 버림, 0: 소비자를 깨우고 빈 슬롯을 기다림 */
+    int fd;                                              /* 로그 파일 */
+    size_t mask;                                         /* 용량 - 1. 용량이 2의 거듭제곱이라 pos & mask == pos % 용량 */
+    lf_cell *cells;                                      /* 슬롯 배열 (링 버퍼 본체) */
+    pthread_t thread;                                    /* 로깅 스레드 (lflog_close 에서 join) */
 };
 
 static long futex(_Atomic int *addr, int op, int val, const struct timespec *timeout)
